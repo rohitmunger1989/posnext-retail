@@ -1,3 +1,14 @@
+## v1.4.38 - 2026-12-30
+
+### Customer Creation Improvements
+
+- Automatically select the active POS Profile customer group.
+- Allow manual customer group overrides.
+- Preserve customer groups during offline creation and synchronization.
+- Automatically select territory from the restored country code.
+- Preserve manual territory selection.
+- Retain cross-branch customer access and existing customer groups.
+
 ## v1.4.11 - Duplicate marking on receipt reprints
 
 - Invoice History, Invoice Detail, Invoice Management, and Offline Invoice History prints are now explicitly marked as reprints.

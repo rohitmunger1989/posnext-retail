@@ -140,10 +140,11 @@
 					</label>
 					<select
 						v-model="customerData.customer_group"
+                        @change="customerGroupManuallyChanged = true"
 						class="w-full px-8 py-2 border border-gray-300 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
 					>
 						<option value="">{{ __("Select Customer Group") }}</option>
-						<option v-for="group in customerGroups" :key="group" :value="group">
+						<option v-for="group in customerGroupOptions" :key="group" :value="group">
 							{{ group }}
 						</option>
 					</select>
@@ -156,6 +157,7 @@
 					</label>
 					<select
 						v-model="customerData.territory"
+                        @change="territoryManuallyChanged = true"
 						class="w-full px-8 py-2 border border-gray-300 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
 					>
 						<option value="">{{ __("Select Territory") }}</option>
@@ -285,6 +287,7 @@ import { call } from "@/utils/apiWrapper";
 import { usePOSPermissions } from "@/composables/usePermissions";
 import { useToast } from "@/composables/useToast";
 import { usePOSSettingsStore } from "@/stores/posSettings";
+import { usePOSShiftStore } from "@/stores/posShift";
 import { useCountriesStore } from "@/stores/countries";
 import { db } from "@/utils/offline/db";
 import { offlineState } from "@/utils/offline/offlineState";
@@ -302,6 +305,7 @@ const log = logger.create("CreateCustomerDialog");
 
 const countriesStore = useCountriesStore();
 const posSettingsStore = usePOSSettingsStore();
+const posShiftStore = usePOSShiftStore();
 const { canCreateCustomer } = usePOSPermissions();
 const { showSuccess, showError } = useToast();
 
@@ -334,6 +338,8 @@ const customerNameContainer = ref(null);
 const isSubmitting = ref(false);
 
 const customerGroups = ref([]);
+const customerGroupManuallyChanged = ref(false);
+const territoryManuallyChanged = ref(false);
 const territories = ref([]);
 const governorates = ref([]);
 const districts = ref([]);
@@ -420,6 +426,8 @@ const setCountryFromName = (countryName) => {
 
 /** Auto-set territory based on selected country (exact or fuzzy match) */
 const updateTerritoryFromCountry = () => {
+    if (isEditMode.value || territoryManuallyChanged.value) return;
+
 	if (!territories.value.length) return;
 
 	const country = countriesStore.countries.find((c) => c.isd === selectedCountryCode.value);
@@ -512,6 +520,38 @@ function pickDefault(settingsValue, list, fallbackFn = null) {
 	return list[0] || "";
 }
 
+// Default new customers to the active POS Profile group.
+function getProfileCustomerGroup() {
+    const profile = posShiftStore.currentProfile;
+
+    if (!props.posProfile || profile?.name !== props.posProfile) {
+        return "";
+    }
+
+    const groups = [...new Set(
+        (profile.customer_groups || [])
+            .map(row => row.customer_group)
+            .filter(Boolean)
+    )];
+
+    return groups.length === 1 ? groups[0] : "";
+}
+
+function pickCustomerGroupDefault() {
+    return getProfileCustomerGroup() || pickDefault(
+        sellingSettingsResource.data?.customer_group,
+        customerGroups.value
+    );
+}
+
+const customerGroupOptions = computed(() => {
+    const group = isEditMode.value ? "" : getProfileCustomerGroup();
+
+    return group && !customerGroups.value.includes(group)
+        ? [...customerGroups.value, group]
+        : customerGroups.value;
+});
+
 /** Load previously cached customer-form options. */
 const restoreCustomerFormOptions = async () => {
     const entries = [
@@ -557,15 +597,23 @@ const createListResource = (doctype, onSuccess) =>
 
 const customerGroupsResource = createListResource("Customer Group", (names) => {
 	customerGroups.value = names;
-	if (!customerData.value.customer_group && names.length > 0) {
-		const settingsDefault = sellingSettingsResource.data?.customer_group;
-		customerData.value.customer_group = pickDefault(settingsDefault, names);
-	}
+	if (
+        !isEditMode.value &&
+        !customerGroupManuallyChanged.value &&
+        !customerData.value.customer_group
+    ) {
+        customerData.value.customer_group = pickCustomerGroupDefault();
+    }
 });
 
 const territoriesResource = createListResource("Territory", (names) => {
 	territories.value = names;
-	if (!customerData.value.territory && names.length > 0) {
+	if (
+        !isEditMode.value &&
+        !territoryManuallyChanged.value &&
+        !customerData.value.territory &&
+        names.length > 0
+    ) {
 		const settingsDefault = sellingSettingsResource.data?.territory;
 		customerData.value.territory = pickDefault(settingsDefault, names, (list) =>
 			list.find((n) => n === "All Territories")
@@ -768,6 +816,12 @@ const applyInitialSearchPrefill = (rawValue) => {
 };
 
 const loadDialogData = async () => {
+    territoryManuallyChanged.value = false;
+    if (!isEditMode.value) {
+        customerGroupManuallyChanged.value = false;
+        customerData.value.customer_group = pickCustomerGroupDefault();
+    }
+
     await restoreCustomerFormOptions();
     await countriesStore.loadCountries();
 
@@ -788,15 +842,16 @@ const loadDialogData = async () => {
 
     if (!isEditMode.value) {
         const settings = sellingSettingsResource.data || {};
-        customerData.value.customer_group = pickDefault(
-            settings.customer_group,
-            customerGroups.value
-        );
-        customerData.value.territory = pickDefault(
-            settings.territory,
-            territories.value,
-            (list) => list.find((name) => name === "All Territories")
-        );
+        if (!customerGroupManuallyChanged.value) {
+            customerData.value.customer_group = pickCustomerGroupDefault();
+        }
+        if (!territoryManuallyChanged.value) {
+            customerData.value.territory = pickDefault(
+                settings.territory,
+                territories.value,
+                (list) => list.find((name) => name === "All Territories")
+            );
+        }
     }
 
     if (online && isEditMode.value && props.customer?.name) {
@@ -834,6 +889,9 @@ const loadDialogData = async () => {
     if (!isEditMode.value && props.initialName) {
         applyInitialSearchPrefill(props.initialName);
     }
+
+    // Apply the restored country after online or offline initialization.
+    updateTerritoryFromCountry();
 };
 
 const getPermissionUser = () => {
@@ -959,6 +1017,9 @@ const handleCreate = async () => {
         return;
     }
 
+    // Ensure the country-derived territory is applied before saving.
+    updateTerritoryFromCountry();
+
     // Offline customer creation: persist locally before selecting customer.
     if (offlineState.isOffline || !navigator.onLine) {
         try {
@@ -988,12 +1049,14 @@ const handleCreate = async () => {
 };
 
 const resetForm = () => {
+    territoryManuallyChanged.value = false;
+    customerGroupManuallyChanged.value = false;
 	const settings = sellingSettingsResource.data || {};
 	Object.assign(customerData.value, {
 		customer_name: "",
 		mobile_no: "",
 		email_id: "",
-		customer_group: pickDefault(settings.customer_group, customerGroups.value),
+		customer_group: pickCustomerGroupDefault(),
 		territory: pickDefault(settings.territory, territories.value, (list) =>
 			list.find((n) => n === "All Territories")
 		),
